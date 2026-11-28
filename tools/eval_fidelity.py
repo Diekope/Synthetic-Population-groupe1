@@ -222,7 +222,7 @@ def main() -> int:
         run_models = models
     else:
         provider = args.provider
-        run_models = [args.model or {"openai": "gpt-4o-mini", "ollama": "llama3.2:1b",
+        run_models = [args.model or {"openai": "gpt-4o-mini", "ollama": "phi3:mini",
                                      "mock": "mock"}[provider]]
 
     summaries = {}

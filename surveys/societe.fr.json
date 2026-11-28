@@ -1,0 +1,10 @@
+{
+  "title": "Société et confiance",
+  "questions": [
+    {"id": "confiance_institutions", "text": "Avez-vous confiance dans les institutions politiques ?", "choices": ["tout à fait confiance", "plutôt confiance", "plutôt pas confiance", "pas du tout confiance"]},
+    {"id": "avenir", "text": "Êtes-vous optimiste pour l'avenir de vos enfants ou des jeunes générations ?", "choices": ["optimiste", "pessimiste", "ne sait pas"]},
+    {"id": "vote", "text": "Allez-vous voter aux prochaines élections ?", "choices": ["certainement", "probablement", "probablement pas", "certainement pas"]},
+    {"id": "voisinage", "text": "Connaissez-vous bien vos voisins ?", "choices": ["oui, plusieurs", "un ou deux", "non"]},
+    {"id": "priorite_societe", "text": "Selon vous, quel est le problème le plus urgent dans la société aujourd'hui ?"}
+  ]
+}

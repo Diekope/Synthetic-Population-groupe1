@@ -1,0 +1,11 @@
+{
+  "title": "Vie quotidienne et bien-être",
+  "questions": [
+    {"id": "satisfaction", "text": "Sur l'ensemble, êtes-vous satisfait(e) de votre vie ?", "choices": ["très satisfait(e)", "plutôt satisfait(e)", "plutôt insatisfait(e)", "très insatisfait(e)"]},
+    {"id": "stress", "text": "À quelle fréquence vous sentez-vous stressé(e) ?", "choices": ["presque tous les jours", "plusieurs fois par semaine", "rarement", "jamais"]},
+    {"id": "sport", "text": "Pratiquez-vous une activité physique régulière ?", "choices": ["plusieurs fois par semaine", "une fois par semaine", "rarement", "jamais"]},
+    {"id": "vacances", "text": "Êtes-vous parti(e) en vacances au cours des douze derniers mois ?", "choices": ["oui", "non"]},
+    {"id": "alimentation", "text": "Faites-vous attention à ce que vous mangez ?", "choices": ["beaucoup", "un peu", "pas vraiment"]},
+    {"id": "plaisir", "text": "Qu'est-ce qui vous fait le plus plaisir dans une semaine ordinaire ?"}
+  ]
+}

@@ -6,6 +6,8 @@ Zéro dépendance (stdlib only). Sert une page HTML + une petite API JSON.
   uv run python tools/gui.py                     # http://127.0.0.1:8765
   uv run python tools/gui.py --open              # ouvre le navigateur
   uv run python tools/gui.py --port 0            # port libre choisi par l'OS
+  uv run python tools/gui.py --dataset ocean     # personnalités Big Five (BIG5)
+  uv run python tools/gui.py --dataset mix       # attributs + personnalité OCEAN
   uv run python tools/gui.py --provider ollama --model llama3.2:3b
 
 L'interface permet de :
@@ -40,9 +42,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chat_agent  # noqa: E402
+import social_sim  # noqa: E402
 import survey as survey_mod  # noqa: E402
 
 MODEL_SUGGESTIONS = [
+    "phi3:mini",
     "qwen3:0.6b",
     "qwen2.5:0.5b",
     "qwen2.5:1.5b",
@@ -51,8 +55,25 @@ MODEL_SUGGESTIONS = [
     "huihui_ai/qwen3-abliterated:4b",
     "huihui_ai/llama3.2-abliterate:3b",
     "gemma3:1b",
-    "phi3:mini",
 ]
+
+DATASETS = {
+    "base": Path("agents/agents.jsonl"),
+    "ocean": Path("agents_ocean/agents.jsonl"),
+    "mix": Path("agents_mix/agents.jsonl"),
+}
+NAME_KEYS = ("prenom", "nom")
+
+
+def runs_dir_for(agents_path: Path) -> Path:
+    """Runs sociaux séparés par jeu d'agents (agents/ garde social/runs)."""
+    agents_path = Path(agents_path).resolve()
+    folder = agents_path.parent.name
+    name = "runs" if folder == "agents" else f"runs-{folder}"
+    return agents_path.parent.parent / "social" / name
+
+
+TALK_MAX_TURNS = 20   # conversation manuelle : 20 répliques au plus
 
 # Paramètres sociaux figés pour la GUI : plus besoin de les exposer.
 SPARK_RATE = 0.5
@@ -67,6 +88,9 @@ class State:
         self.agents_path = Path(agents_path).resolve()
         self.root = self.agents_path.parent.parent
         self.surveys_dir = surveys_dir or (self.root / "surveys")
+        self.runs_dir = runs_dir_for(self.agents_path)
+        self.dataset = next((k for k, v in DATASETS.items()
+                             if (self.root / v).resolve() == self.agents_path), "custom")
         self.jobs: dict[str, dict] = {}
         self.jobs_lock = threading.Lock()
         self.by_id = {a["id"]: a for a in self.agents}
@@ -82,7 +106,7 @@ class State:
         self.sim_config: dict = {}
         self.sim_paused = False
         self.topic_labels = self._load_topic_labels()
-        self.attrs = [a for a in self.agents[0]["attributes"] if a.startswith("A")]
+        self.attrs = [a for a in self.agents[0]["attributes"] if a not in NAME_KEYS]
         self.domains = {a: sorted({ag["attributes"][a] for ag in self.agents}) for a in self.attrs}
         self.counts = Counter(tuple(ag["attributes"][a] for a in self.attrs) for ag in self.agents)
         self.mult = {ag["id"]: self.counts[tuple(ag["attributes"][a] for a in self.attrs)]
@@ -151,7 +175,7 @@ class State:
                     return path, {}
             return None, {}
 
-        runs = agents_path.parent.parent / "social" / "runs"
+        runs = runs_dir_for(agents_path)
         candidates = sorted(runs.glob("*/state.json"),
                             key=lambda p: p.stat().st_mtime, reverse=True)
         fallback: tuple[Path | None, dict] = (None, {})
@@ -246,6 +270,7 @@ class State:
                 "exact_copies": len(self.agents) - self.distinct,
             },
             "attrs": self.attrs,
+            "dataset": self.dataset,
             "domains": self.domains,
             "distributions": self.distributions,
             "duplicates": self.duplicates,
@@ -305,27 +330,43 @@ class State:
                 raw = json.loads(line)
             except ValueError:
                 continue
-            topic = raw.get("topic") or {}
-            group = raw.get("group") or {}
-            if raw.get("type") == "refusal":
-                ids = [x.get("id") for x in (raw.get("refuser"),
-                                             raw.get("invited_by")) if x]
-            else:
-                ids = [p.get("id") for p in raw.get("participants") or []]
-            events.append({
-                "type": raw.get("type"),
-                "tick": raw.get("tick"),
-                "id": raw.get("conversation_id"),
-                "mode": raw.get("mode"),
-                "topic": topic.get("text"),
-                "names": [p.get("name") for p in raw.get("participants") or []],
-                "ids": ids,
-                "group": group.get("id"),
-                "affinity_before": raw.get("affinity_before"),
-                "affinity_after": raw.get("affinity_after"),
-                "reason": raw.get("reason"),
-            })
+            events.append(self.summarize_event(raw))
         return events[-10:]
+
+    @staticmethod
+    def summarize_event(raw: dict) -> dict:
+        """Résumé d'un événement social pour la GUI (journal et bulles de l'Atlas)."""
+        topic = raw.get("topic") or {}
+        group = raw.get("group") or {}
+        if raw.get("type") == "refusal":
+            ids = [x.get("id") for x in (raw.get("refuser"),
+                                         raw.get("invited_by")) if x]
+        else:
+            ids = [p.get("id") for p in raw.get("participants") or []]
+        lines: dict[str, str] = {}
+        for turn in raw.get("transcript") or []:
+            sid = str(turn.get("speaker"))
+            text = " ".join(str(turn.get("text") or "").split())
+            if sid not in lines and text:
+                lines[sid] = text[:90]
+        refuser = raw.get("refuser") or {}
+        inviter = raw.get("invited_by") or {}
+        return {
+            "type": raw.get("type"),
+            "tick": raw.get("tick"),
+            "id": raw.get("conversation_id"),
+            "mode": raw.get("mode"),
+            "topic": topic.get("text"),
+            "names": [p.get("name") for p in raw.get("participants") or []],
+            "ids": ids,
+            "group": group.get("id"),
+            "affinity_before": raw.get("affinity_before"),
+            "affinity_after": raw.get("affinity_after"),
+            "reason": raw.get("reason"),
+            "lines": lines,
+            "refuser_id": refuser.get("id"),
+            "inviter_id": inviter.get("id"),
+        }
 
     def sim_status(self) -> dict:
         with self.sim_lock:
@@ -383,7 +424,7 @@ class State:
             provider = str(body.get("provider") or "mock")
             if provider not in ("mock", "openai", "ollama"):
                 raise ValueError("fournisseur invalide")
-            default_model = {"mock": "mock", "ollama": "llama3.2:1b",
+            default_model = {"mock": "mock", "ollama": "phi3:mini",
                              "openai": "gpt-4o-mini"}[provider]
             model = str(body.get("model") or default_model).strip() or default_model
             try:
@@ -407,7 +448,7 @@ class State:
                            for c in run_id)[:80]
             if not safe:
                 raise ValueError("identifiant de run invalide")
-            runs_dir = self.root / "social" / "runs"
+            runs_dir = self.runs_dir
             run_dir = runs_dir / safe
             if resume and not (run_dir / "state.json").exists():
                 raise ValueError(f"run à reprendre introuvable : {safe}")
@@ -546,10 +587,10 @@ class State:
                        for c in str(run_id))[:80]
         if not safe:
             raise ValueError("identifiant de run invalide")
-        return self.root / "social" / "runs" / safe
+        return self.runs_dir / safe
 
     def run_list(self) -> dict:
-        runs_dir = self.root / "social" / "runs"
+        runs_dir = self.runs_dir
         runs = []
         for path in runs_dir.glob("*/state.json"):
             try:
@@ -652,9 +693,33 @@ class State:
             raise ValueError(f"questionnaire inconnu : {name}")
         return path
 
+    def _custom_survey(self, body: dict) -> tuple[dict, str]:
+        """Question saisie dans la GUI : ouverte, ou à choix si des options sont données."""
+        q = body.get("question") or {}
+        text = str(q.get("text") or "").strip()
+        if not text:
+            raise ValueError("la question est vide")
+        raw = q.get("choices") or []
+        if isinstance(raw, str):
+            raw = raw.splitlines()
+        choices = list(dict.fromkeys(str(c).strip() for c in raw if str(c).strip()))
+        if len(choices) == 1:
+            raise ValueError("une question à choix demande au moins deux options")
+        try:
+            survey = survey_mod.parse_survey(
+                {"title": "Question personnalisée",
+                 "questions": [{"id": "q1", "text": text, "choices": choices or None}]},
+                "custom")
+        except SystemExit as exc:
+            raise ValueError(str(exc)) from None
+        return survey, "custom"
+
     def start_survey(self, body: dict) -> str:
-        path = self._survey_path(body.get("survey") or "")
-        survey = survey_mod.load_survey(path)
+        if body.get("survey") == "__custom__":
+            survey, stem = self._custom_survey(body)
+        else:
+            path = self._survey_path(body.get("survey") or "")
+            survey, stem = survey_mod.load_survey(path), path.stem
         where = [w for w in (body.get("where") or []) if w]
         ids = body.get("ids")
         selected = survey_mod.select_agents(
@@ -665,11 +730,11 @@ class State:
             raise ValueError("aucun agent sélectionné")
         provider = body.get("provider") or "mock"
         model = (body.get("model") or "").strip() or {
-            "openai": "gpt-4o-mini", "ollama": "llama3.2:1b"}.get(provider, "mock")
+            "openai": "gpt-4o-mini", "ollama": "phi3:mini"}.get(provider, "mock")
         concurrency = max(1, min(4, int(body.get("concurrency") or 2)))
         crosstab = [a for a in (body.get("crosstab") or []) if a]
         safe_model = "".join(c if c.isalnum() or c in "._-" else "_" for c in model)
-        out = self.surveys_dir / f"{path.stem}.{provider}.{safe_model}.answers.jsonl"
+        out = self.surveys_dir / f"{stem}.{self.dataset}.{provider}.{safe_model}.answers.jsonl"
         job_id = uuid.uuid4().hex[:12]
         job = {"id": job_id, "running": True, "done": 0, "total": 0,
                "error": None, "report": None, "n_agents": len(selected),
@@ -690,6 +755,90 @@ class State:
                     force=True)
                 job["report"] = survey_mod.aggregate(survey, answers, selected, crosstab)
             except Exception as e:  # noqa: BLE001
+                job["error"] = f"{type(e).__name__}: {e}"
+            finally:
+                job["running"] = False
+
+        threading.Thread(target=worker, daemon=True).start()
+        return job_id
+
+    # ----- conversation entre deux agents choisis -------------------------
+
+    def start_talk(self, body: dict) -> str:
+        """Fait discuter deux agents. Le refus reste possible (probabilité réglable)."""
+        try:
+            aid, bid = int(body.get("a")), int(body.get("b"))
+        except (TypeError, ValueError):
+            raise ValueError("choisis deux agents") from None
+        if aid not in self.by_id or bid not in self.by_id:
+            raise ValueError("agent inconnu")
+        if aid == bid:
+            raise ValueError("un agent ne peut pas discuter avec lui-même")
+        provider = str(body.get("provider") or "mock")
+        if provider not in ("mock", "openai", "ollama"):
+            raise ValueError("fournisseur invalide")
+        model = (str(body.get("model") or "").strip()
+                 or {"openai": "gpt-4o-mini", "ollama": "phi3:mini"}.get(provider, "mock"))
+        try:
+            refusal = max(0.0, min(1.0, float(body.get("refusal_rate", REFUSAL_RATE))))
+            turns = max(2, min(TALK_MAX_TURNS, int(body.get("turns") or TALK_MAX_TURNS)))
+        except (TypeError, ValueError):
+            raise ValueError("paramètres numériques invalides") from None
+        topic = str(body.get("topic") or "").strip() or None
+        topics = social_sim.load_topics(self.root / "tools" / "topics.fr.json")
+        out_dir = (self.runs_dir.parent / self.runs_dir.name.replace("runs", "talks", 1)
+                   / time.strftime(f"talk-%Y%m%d-%H%M%S-{aid}-{bid}"))
+        key = f"{min(aid, bid)}:{max(aid, bid)}"
+        job_id = uuid.uuid4().hex[:12]
+        # Toutes les clés existent d'avance : le thread HTTP peut sérialiser
+        # le job pendant que le worker le remplit.
+        job = {"id": job_id, "kind": "talk", "running": True, "error": None,
+               "event": None, "summary": None, "a": aid, "b": bid,
+               "provider": provider, "model": model, "max_turns": turns,
+               "refusal_probability": None, "topic": None,
+               "transcript": [], "partial": {"speaker": None, "name": None, "text": ""}}
+        names = {i: f"{self.by_id[i]['prenom']} {self.by_id[i]['nom']}" for i in (aid, bid)}
+
+        def on_start(prepared):
+            job["topic"] = prepared["topic"].get("text")
+
+        def on_token(speaker_id, piece):
+            part = job["partial"]
+            if part["speaker"] != speaker_id:
+                job["partial"] = {"speaker": speaker_id, "name": names.get(speaker_id),
+                                  "text": piece}
+            else:
+                part["text"] += piece
+
+        def on_turn(turn):
+            job["transcript"].append(dict(turn))
+            job["partial"] = {"speaker": None, "name": None, "text": ""}
+        with self.jobs_lock:
+            self.jobs[job_id] = job
+
+        def worker():
+            try:
+                sim = social_sim.Simulation(
+                    [self.by_id[aid], self.by_id[bid]], topics, out_dir,
+                    seed=int.from_bytes(os.urandom(4), "big"), provider=provider,
+                    model=model, tick_seconds=0, max_ticks=1,
+                    min_turns=2, max_turns=TALK_MAX_TURNS, stream=False,
+                    refusal_rate=refusal, verbose=False)
+                sim.tick = max(1, self.social_tick)
+                if key in self.affinity:          # affinité actuelle de la paire
+                    sim.set_affinity(aid, bid, self.affinity[key])
+                job["refusal_probability"] = round(sim.refusal_probability(aid, bid), 3)
+                event = sim.run_conversation(
+                    initiator=self.by_id[aid], partner=self.by_id[bid], topic=topic,
+                    turns=turns, mode="manual",
+                    live={"on_start": on_start, "on_token": on_token,
+                          "on_turn": on_turn, "stop_on_consensus": True})
+                after = event.get("affinity_after")
+                if after is not None:
+                    self.affinity[key] = round(float(after), 4)
+                job["event"] = event
+                job["summary"] = self.summarize_event(event)
+            except BaseException as e:  # noqa: BLE001 — SystemExit inclus
                 job["error"] = f"{type(e).__name__}: {e}"
             finally:
                 job["running"] = False
@@ -765,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif self.path == "/api/surveys":
             self._json({"surveys": self.server.state.list_surveys()})
-        elif self.path.startswith("/api/survey/status"):
+        elif self.path.startswith(("/api/survey/status", "/api/talk/status")):
             from urllib.parse import parse_qs, urlparse
             q = parse_qs(urlparse(self.path).query)
             job_id = (q.get("id") or [""])[0]
@@ -805,7 +954,7 @@ class Handler(BaseHTTPRequestHandler):
         if provider not in ("mock", "openai", "ollama"):
             raise ValueError("fournisseur invalide")
         model = (body.get("model") or "").strip() or (
-            {"openai": "gpt-4o-mini", "ollama": "llama3.2:1b"}.get(provider, "mock"))
+            {"openai": "gpt-4o-mini", "ollama": "phi3:mini"}.get(provider, "mock"))
         history = []
         for m in (body.get("history") or [])[-40:]:
             if (isinstance(m, dict) and m.get("role") in ("user", "assistant")
@@ -846,6 +995,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(payload)
         if self.path == "/api/survey":
             return self._start_survey()
+        if self.path == "/api/talk":
+            try:
+                body = self._read_body()
+                return self._json({"job": self.server.state.start_talk(body)})
+            except ValueError as e:
+                return self._error(str(e))
         if self.path == "/api/chat/stream":
             return self._chat_stream()
         if self.path != "/api/chat":
@@ -969,7 +1124,7 @@ INDEX = r"""<!doctype html>
   select,input[type=text],input[type=search]{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
   .dot{width:8px;height:8px;border-radius:50%;background:#9ca3af;display:inline-block}
   .dot.ok{background:#16a34a}.dot.bad{background:#dc2626}
-  main{display:grid;grid-template-columns:290px minmax(420px,1fr) 380px;gap:14px;padding:14px;height:calc(100vh - 65px)}
+  main{display:grid;grid-template-columns:270px minmax(380px,1fr) minmax(440px,34vw);gap:14px;padding:14px;height:calc(100vh - 65px)}
   .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);min-height:0;display:flex;flex-direction:column;overflow:hidden}
   .panel h2{margin:0;padding:11px 14px;border-bottom:1px solid var(--line);font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
   .filters{padding:10px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
@@ -1015,7 +1170,29 @@ INDEX = r"""<!doctype html>
   .chead{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
   .chead .nm{font-weight:700}
   .chead .sub{font-size:11px;color:var(--muted)}
-  .msgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+  .talkbar{flex:none;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--line);background:#f7f7f2;font-size:12px}
+  .talkbar input{background:var(--card);border:1px solid var(--line);border-radius:7px;padding:4px 7px;font-size:12px}
+  .talkbar #talkWith{width:150px}
+  .talkbar #talkTopic{flex:1;min-width:110px}
+  .talkbar #talkRefusal{width:52px;margin:0 2px}
+  .talkbar .btn{padding:4px 10px;font-size:12px}
+  .tmsg{max-width:88%;padding:8px 11px;border-radius:12px;white-space:pre-wrap;line-height:1.45}
+  .tmsg .who{display:block;font-size:10px;font-weight:700;color:var(--muted);margin-bottom:2px}
+  .tmsg.left{align-self:flex-start;background:#f1ece2;border-bottom-left-radius:3px}
+  .tmsg.right{align-self:flex-end;background:#e3efec;border-bottom-right-radius:3px}
+  .tmsg.typing::after{content:"▍";margin-left:1px;color:var(--accent);animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .tnote.end{color:#0f766e;font-weight:600}
+  .tnote{align-self:center;font-size:11px;color:var(--muted);text-align:center;max-width:90%}
+  .tnote.refusal{color:#9a3412;background:#fde8e1;border:1px solid #f0b9a6;border-radius:10px;padding:8px 12px;font-size:12px}
+  .ctoggle{flex:none;text-align:left;border:0;border-bottom:1px solid var(--line);background:#fffaf2;padding:6px 14px;font-size:11px;color:var(--muted);cursor:pointer}
+  .ctoggle::before{content:'\25B8  '}
+  .ctoggle.open::before{content:'\25BE  '}
+  .ctile{display:none}
+  .ctile.open{display:block}
+  .ctile{flex:none;max-height:30vh;overflow-y:auto;border-bottom:1px solid var(--line);overscroll-behavior:contain}
+  .ctile>:last-child{border-bottom:none}
+  .msgs{flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
   .empty{margin:auto;text-align:center;color:var(--muted);font-size:13px;max-width:240px}
   .msg{max-width:88%;padding:8px 11px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word;font-size:13px}
   .msg.user{align-self:flex-end;background:#1f2937;color:#fff;border-bottom-right-radius:3px}
@@ -1029,8 +1206,8 @@ INDEX = r"""<!doctype html>
   .btn:disabled{opacity:.45;cursor:default}
   .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--line);font-weight:500}
   .meta{font-size:11px;color:var(--muted)}
-  .attrs{display:flex;flex-wrap:wrap;gap:4px;padding:9px 14px;border-bottom:1px solid var(--line);background:#fffaf2}
-  .attrs span{font-size:10px;background:#f1ece2;padding:2px 6px;border-radius:5px;color:#4b5563}
+  .attrs{flex:none;display:flex;flex-wrap:nowrap;gap:4px;padding:7px 14px;border-bottom:1px solid var(--line);background:#fffaf2;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-x:contain}
+  .attrs span{flex:none;white-space:nowrap;font-size:10px;background:#f1ece2;padding:2px 6px;border-radius:5px;color:#4b5563}
   .copynote{padding:8px 14px;border-bottom:1px solid var(--line);background:#fdf3ec;font-size:11px;color:#9a3412;line-height:1.7}
   .copynote b{color:#7c2d12}
   .copychip{border:1px solid #f2c3ac;background:#fff;color:#9a3412;border-radius:999px;padding:1px 7px;margin:0 2px;font-size:10px;cursor:pointer}
@@ -1074,12 +1251,15 @@ INDEX = r"""<!doctype html>
   .svbar .fill{height:100%;background:var(--accent2)}
   .svbar .fill.lead{background:var(--accent)}
   .svbar .pct{text-align:right;color:var(--muted)}
+  .svcustom{display:grid;gap:6px;width:100%;flex-basis:100%}
+  .svcustom label{display:grid;gap:3px}
+  .svcustom textarea{resize:vertical;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:#fff;font:inherit;color:var(--ink)}
   .svcross{margin-top:8px;font-size:11px;color:var(--muted)}
   .svcross table{border-collapse:collapse;margin-top:4px}
   .svcross th,.svcross td{border:1px solid var(--line);padding:2px 7px;text-align:left}
   @media (max-width:1100px){
     main{grid-template-columns:260px 1fr;height:auto}
-    .chat{grid-column:1/-1;height:70vh}
+    .chat{grid-column:1/-1;height:80vh}
     #scatter{height:420px}
   }
   @media (max-width:760px){
@@ -1090,7 +1270,7 @@ INDEX = r"""<!doctype html>
 </head>
 <body>
 <header>
-  <div class="brand">Population synthétique<small>500 agents · marges exactes</small></div>
+  <div class="brand">Population synthétique<small id="brandsub">500 agents · marges exactes</small></div>
   <div class="chips" id="stats"></div>
   <div class="spacer"></div>
   <div class="ctrl"><span class="dot" id="status"></span>
@@ -1182,9 +1362,15 @@ INDEX = r"""<!doctype html>
       <p class="meta" style="margin-top:0">Pose le même questionnaire à tout ou partie des agents, puis agrège les réponses. Le fournisseur et le modèle sont ceux du bandeau en haut. La sonde tourne en arrière-plan : on peut suivre la progression et la relancer.</p>
       <div class="surveyctl">
         <label>Questionnaire <select id="svSurvey"></select></label>
+        <div class="svcustom" id="svCustom" style="display:none">
+          <label>Question <textarea id="svQText" rows="2" placeholder="Ex. : Que pensez-vous de la semaine de quatre jours ?"></textarea></label>
+          <label>Options (une par ligne, laisser vide pour une question ouverte)
+            <textarea id="svQChoices" rows="4" placeholder="pour&#10;contre&#10;sans avis"></textarea></label>
+          <span class="meta" id="svQKind">question ouverte</span>
+        </div>
         <label>Portée <select id="svScope">
-          <option value="all">tous les agents (500)</option>
-          <option value="one_per_cluster">un par profil (302)</option>
+          <option value="all" id="svOptAll">tous les agents (500)</option>
+          <option value="one_per_cluster" id="svOptOne">un par profil (302)</option>
           <option value="filtered">filtre courant</option>
           <option value="sample">échantillon</option>
         </select></label>
@@ -1206,11 +1392,23 @@ INDEX = r"""<!doctype html>
     <div class="chead" id="chead">
       <div><div class="nm">Aucun agent</div><div class="sub">choisis un agent à gauche</div></div>
     </div>
-    <div class="attrs" id="cattrs" style="display:none"></div>
-    <div class="copynote" id="copynote" style="display:none"></div>
-    <div class="affin" id="affinity"></div>
-    <div class="affin" id="group"></div>
-    <div class="affin" id="opinions"></div>
+    <div class="talkbar" id="talkbar" style="display:none">
+      <span class="meta">Faire discuter avec</span>
+      <input type="search" id="talkWith" placeholder="nom ou #id" autocomplete="off" title="nom (même partiel) ou numéro d'agent">
+      <button class="btn ghost" id="talkRandom" type="button" title="partenaire au hasard">au hasard</button>
+      <input type="text" id="talkTopic" placeholder="sujet (facultatif)">
+      <label class="meta" title="probabilité de base que le partenaire refuse (augmente si l'affinité est basse)">refus
+        <input type="number" id="talkRefusal" value="10" min="0" max="100" step="5">%</label>
+      <button class="btn" id="talkGo" type="button">Lancer</button>
+    </div>
+    <button class="ctoggle" id="ctoggle" type="button" onclick="document.getElementById('ctile').classList.toggle('open');this.classList.toggle('open')">Profil, affinités, opinions</button>
+    <div class="attrs" id="cattrs" style="display:none" title="faire défiler horizontalement"></div>
+    <div class="ctile" id="ctile">
+      <div class="copynote" id="copynote" style="display:none"></div>
+      <div class="affin" id="affinity"></div>
+      <div class="affin" id="group"></div>
+      <div class="affin" id="opinions"></div>
+    </div>
     <div class="msgs" id="msgs"><div class="empty">Sélectionne un agent pour discuter avec lui.<br><br>Le prompt système est construit côté serveur à partir de ses attributs.</div></div>
     <div class="composer">
       <textarea id="input" placeholder="Pose une question… (Entrée pour envoyer)" disabled></textarea>
@@ -1295,6 +1493,11 @@ async function boot(){
     fetch("/api/agents").then(r => r.json())
   ]);
   S.meta = meta; S.agents = data.agents;
+  const DS = { base: "marges exactes", ocean: "personnalités OCEAN (BIG5)",
+               mix: "marges exactes + personnalité OCEAN" };
+  $("#brandsub").textContent = `${meta.stats.n} agents · ${DS[meta.dataset] || "jeu personnalisé"}`;
+  $("#svOptAll").textContent = `tous les agents (${meta.stats.n})`;
+  $("#svOptOne").textContent = `un par profil (${meta.stats.distinct_profiles})`;
   renderStats(); renderFilters(); renderAttrSelects(); renderHeat(); renderDups();
   renderList(); renderSurveyCross(); loadSurveys(); renderAffinityStatus();
   if (REDUCED) $("#animate").checked = false; startAtlas();
@@ -1312,7 +1515,7 @@ function renderStats(){
     const b = el("b", null, value); c.append(b); box.append(c);
   };
   add("identités", s.identities, "identités uniques (prénom + nom)");
-  add("profils", s.distinct_profiles, "profils distincts sur les 12 attributs contraints");
+  add("profils", s.distinct_profiles, `profils distincts sur les ${S.meta.attrs.length} attributs`);
   add("agents en copies", s.duplicated_agents, "agents qui partagent leur profil avec au moins un autre");
   add("H", fmt(s.entropy, 3) + " nats", "entropie de Shannon");
   add("e^H", fmt(s.effective, 0), "nombre effectif de personas");
@@ -1508,6 +1711,7 @@ function selectAgent(id){
   const tag = a.copies > 1 ? `copie ${a.copy_index}/${a.copies}` : "profil unique";
   box.append(el("div", "sub", "#" + a.id + " · " + a.identity_key + " · " + tag));
   head.append(av, box);
+  $("#talkbar").style.display = "";
   const cn = $("#copynote"); cn.innerHTML = "";
   if (a.copies > 1) {
     const peers = S.agents.filter(x => x.cluster_id === a.cluster_id);
@@ -1624,14 +1828,14 @@ function renderHeat(){
       if (n > best){ best = n; bestV = v; }
       const td = el("td");
       td.style.background = `rgba(194,65,12,${0.06 + 0.5 * n / max})`;
-      td.title = `${AL(a)} : ${VL(a, v)} — ${n} agents (${pct(n/500)})`;
+      td.title = `${AL(a)} : ${VL(a, v)} — ${n} agents (${pct(n/S.agents.length)})`;
       td.append(el("span", "n", n));
       td.append(el("span", "vl", VL(a, v)));
       tr.append(td);
     }
     const tdMax = el("td");
     tdMax.style.background = "#efe9dd";
-    tdMax.append(el("span", "n", pct(best / 500)));
+    tdMax.append(el("span", "n", pct(best / S.agents.length)));
     tdMax.append(el("span", "vl", VL(a, bestV)));
     tr.append(tdMax);
     t.append(tr);
@@ -1940,7 +2144,96 @@ function drawAtlasFrame(t){
       g.restore();
     }
   }
+  drawBubbles(g, L);
   ATLAS_HITS = hits;
+}
+
+// ----- bulles de discussion et de refus dans l'Atlas ---------------------
+const BUBBLES = [];          // {id, text, kind, born}
+const BUBBLE_LIFE = 5.5, BUBBLE_MAX = 14;
+let BUBBLE_TIMER = 0;
+const SEEN_EVENTS = new Set();
+function nowS(){ return performance.now() / 1000; }
+
+function addBubble(id, text, kind, delay){
+  if (!MOTION.get(Number(id)) || !text) return;
+  const short = text.length > 46 ? text.slice(0, 44).trimEnd() + "…" : text;
+  for (let i = BUBBLES.length - 1; i >= 0; i--)
+    if (BUBBLES[i].id === Number(id)) BUBBLES.splice(i, 1);
+  BUBBLES.push({ id: Number(id), text: short, kind, born: nowS() + (delay || 0) });
+  while (BUBBLES.length > BUBBLE_MAX) BUBBLES.shift();
+  if (!ATLAS_RAF && !BUBBLE_TIMER){
+    BUBBLE_TIMER = setInterval(() => {
+      if (ATLAS_RAF || !BUBBLES.length){ clearInterval(BUBBLE_TIMER); BUBBLE_TIMER = 0; }
+      if (!ATLAS_RAF) drawAtlasFrame(ATLAS_T);
+    }, 80);
+  }
+}
+
+function bubblesFor(ev){
+  const key = (ev.id || "") + ":" + ev.tick + ":" + ev.type;
+  if (SEEN_EVENTS.has(key)) return;
+  SEEN_EVENTS.add(key);
+  if (ev.type === "refusal"){
+    if (ev.inviter_id != null) addBubble(ev.inviter_id, "On discute ?", "ask", 0);
+    if (ev.refuser_id != null)
+      addBubble(ev.refuser_id, "Non merci" + (ev.reason ? " : " + ev.reason : ""), "refusal", 0.7);
+    return;
+  }
+  const ids = ev.ids || [];
+  ids.forEach((id, i) => {
+    const line = (ev.lines || {})[String(id)] || (i === 0 && ev.topic ? ev.topic : "…");
+    addBubble(id, line, "talk", i * 0.9);
+  });
+}
+
+function roundRect(g, x, y, w, h, r){
+  g.beginPath();
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+}
+
+function drawBubbles(g, L){
+  const t = nowS();
+  for (let i = BUBBLES.length - 1; i >= 0; i--)
+    if (t - BUBBLES[i].born > BUBBLE_LIFE) BUBBLES.splice(i, 1);
+  const STY = {
+    talk:    { bg: "#ffffff", fg: "#1f2937", line: "#d9d3c7" },
+    ask:     { bg: "#f1ece2", fg: "#4b5563", line: "#d9d3c7" },
+    refusal: { bg: "#fde8e1", fg: "#9a3412", line: "#f0b9a6" },
+  };
+  g.save();
+  g.font = "11px ui-sans-serif"; g.textAlign = "left"; g.textBaseline = "middle";
+  for (const b of BUBBLES){
+    const age = t - b.born; if (age < 0) continue;
+    const m = MOTION.get(b.id); if (!m) continue;
+    const pop = Math.min(1, age / 0.18);
+    const fade = Math.min(1, (BUBBLE_LIFE - age) / 0.8);
+    const x = L.pad.l + m.x * L.iw;
+    const y = L.pad.t + m.y * L.ih - m.hopZ * L.ih * 1.15 - 12;
+    const st = STY[b.kind] || STY.talk;
+    const tw = g.measureText(b.text).width;
+    const w = tw + 14, h = 20;
+    let bx = clamp(x - w / 2, 2, L.w - w - 2);
+    const by = Math.max(2, y - h - 7 * pop);
+    g.globalAlpha = Math.max(0, fade) * pop;
+    g.fillStyle = st.bg; g.strokeStyle = st.line; g.lineWidth = 1;
+    g.shadowColor = "rgba(0,0,0,.12)"; g.shadowBlur = 6; g.shadowOffsetY = 1;
+    roundRect(g, bx, by, w, h, 8); g.fill(); g.shadowBlur = 0; g.shadowOffsetY = 0; g.stroke();
+    // petite queue vers l'agent
+    const tx = clamp(x, bx + 8, bx + w - 8);
+    g.beginPath(); g.moveTo(tx - 4, by + h - .5); g.lineTo(tx, by + h + 5); g.lineTo(tx + 4, by + h - .5);
+    g.closePath(); g.fillStyle = st.bg; g.fill();
+    g.beginPath(); g.moveTo(tx - 4, by + h); g.lineTo(tx, by + h + 5); g.lineTo(tx + 4, by + h);
+    g.strokeStyle = st.line; g.stroke();
+    g.fillStyle = st.fg;
+    g.font = (b.kind === "refusal" ? "600 " : "") + "11px ui-sans-serif";
+    g.fillText(b.text, bx + 7, by + h / 2 + .5);
+    g.font = "11px ui-sans-serif";
+  }
+  g.restore();
 }
 
 function atlasFrame(now){
@@ -2025,6 +2318,8 @@ $("#input").addEventListener("keydown", e => {
 });
 $("#reset").onclick = () => { S.history = []; renderChat(); $("#lat").textContent = ""; };
 $("#svRun").onclick = runSurvey;
+$("#svSurvey").onchange = updateSurveyCustom;
+$("#svQChoices").oninput = updateSurveyCustom;
 $("#svScope").onchange = updateSurveyScopeInfo;
 $("#svLimit").oninput = updateSurveyScopeInfo;
 
@@ -2043,8 +2338,10 @@ async function loadSurveys(){
   try{
     const d = await fetch("/api/surveys").then(r => r.json());
     const sel = $("#svSurvey"); sel.innerHTML = "";
-    if (!d.surveys.length){ sel.append(new Option("(aucun questionnaire dans surveys/)", "")); return; }
+    sel.append(new Option("Question personnalisée…", "__custom__"));
     for (const s of d.surveys) sel.append(new Option(`${s.title} · ${s.n_questions} q.`, s.name));
+    if (d.surveys.length) sel.value = d.surveys[0].name;
+    updateSurveyCustom();
   }catch(e){ /* silencieux */ }
 }
 
@@ -2061,8 +2358,11 @@ function updateSurveyScopeInfo(){
   const { mode, where } = svScope();
   $("#svLimitWrap").style.display = mode === "sample" ? "" : "none";
   let text;
-  if (mode === "all") text = "500 agents — les copies exactes (×2 à ×48) répondront de façon identique : préfère « un par profil » pour éviter de sur-pondérer un même profil.";
-  else if (mode === "one_per_cluster") text = "302 profils distincts — une copie par profil.";
+  const st = S.meta.stats;
+  if (mode === "all") text = st.max_mult > 1
+      ? `${st.n} agents — les copies exactes (jusqu'à ×${st.max_mult}) répondront de façon identique : préfère « un par profil » pour éviter de sur-pondérer un même profil.`
+      : `${st.n} agents, tous distincts.`;
+  else if (mode === "one_per_cluster") text = `${st.distinct_profiles} profils distincts — une copie par profil.`;
   else if (mode === "filtered") text = where.length
       ? `filtre : ${where.join(", ")} — ${visible().length} agent(s).`
       : "aucun filtre actif : choisis « attribut = valeur » à gauche, sinon tout le monde est interrogé.";
@@ -2070,11 +2370,30 @@ function updateSurveyScopeInfo(){
   info.textContent = text;
 }
 
+function svChoices(){
+  return $("#svQChoices").value.split("\n").map(s => s.trim()).filter(Boolean);
+}
+
+function updateSurveyCustom(){
+  const custom = $("#svSurvey").value === "__custom__";
+  $("#svCustom").style.display = custom ? "" : "none";
+  const n = svChoices().length;
+  $("#svQKind").textContent = n === 0 ? "question ouverte : réponses libres, échantillon affiché"
+    : n === 1 ? "ajoute au moins une deuxième option"
+    : `question à choix : ${n} options, réponses rapprochées de l'option la plus proche`;
+}
+
 async function runSurvey(){
   const name = $("#svSurvey").value; if (!name) return;
   const { mode, where } = svScope();
+  let question = null;
+  if (name === "__custom__"){
+    const text = $("#svQText").value.trim();
+    if (!text){ $("#svQText").focus(); return; }
+    question = { text, choices: svChoices() };
+  }
   const body = {
-    survey: name, provider: provider(), model: model(),
+    survey: name, question, provider: provider(), model: model(),
     where, one_per_cluster: mode === "one_per_cluster",
     limit: mode === "sample" ? (+$("#svLimit").value || 30) : null,
     shuffle: $("#svShuffle").checked,
@@ -2166,14 +2485,14 @@ function fillModels(preferred){
   if (p === "ollama"){
     for (const m of AVAILABLE.ollama)
       sel.append(new Option(`${m.name} · ${m.size_gb} Go`, m.name));
-    if (!sel.options.length) sel.append(new Option("llama3.2:1b", "llama3.2:1b"));
+    if (!sel.options.length) sel.append(new Option("phi3:mini", "phi3:mini"));
   } else if (p === "openai"){
     for (const m of OPENAI_MODELS) sel.append(new Option(m, m));
   } else {
     sel.append(new Option("mock", "mock"));
   }
   const names = Array.from(sel.options, o => o.value);
-  const def = { mock: "mock", openai: "gpt-4o-mini", ollama: "llama3.2:1b" }[p];
+  const def = { mock: "mock", openai: "gpt-4o-mini", ollama: "phi3:mini" }[p];
   sel.value = names.includes(keep) ? keep : (names.includes(def) ? def : names[0]);
   localStorage.setItem("model", sel.value);
 }
@@ -2289,6 +2608,7 @@ function applySimState(p){
         const m = MOTION.get(Number(id));
         if (m) m.hopVz = Math.max(m.hopVz || 0, 0.34);
       }
+      if (LAST_SIM_TICK >= 0 || p.running) bubblesFor(ev);  // pas de rafale au chargement d'un vieux run
     }
     LAST_SIM_TICK = p.tick;
   }
@@ -2457,6 +2777,132 @@ $("#simexport").onclick = () => {
   window.location = "/api/sim/export";
 };
 
+// ----- conversation entre deux agents -----------------------------------
+let TALK_JOB = null, TALK_SEEN = 0;
+
+function talkPartner(){
+  const raw = $("#talkWith").value.trim(); if (!raw) return null;
+  const m = raw.match(/^#?(\d+)/);
+  if (m) return S.agents.find(a => a.id === +m[1]) || null;
+  const low = raw.toLowerCase();
+  return S.agents.find(a => a.name.toLowerCase() === low)
+      || S.agents.find(a => a.name.toLowerCase().includes(low)) || null;
+}
+
+function talkLine(text, cls){
+  const box = $("#msgs"); box.append(el("div", cls, text)); box.scrollTop = box.scrollHeight;
+}
+
+async function startTalk(){
+  if (!S.sel || TALK_JOB) return;
+  const b = talkPartner();
+  if (!b){ $("#talkWith").focus(); $("#talkWith").placeholder = "agent introuvable"; $("#talkWith").value = ""; return; }
+  if (b.id === S.sel){ $("#talkWith").value = ""; $("#talkWith").placeholder = "choisis un autre agent"; return; }
+  const a = S.agents.find(x => x.id === S.sel);
+  $("#msgs").innerHTML = "";
+  talkLine(`${a.name} propose à ${b.name} de discuter… (${provider()}/${model() || "défaut"})`, "tnote");
+  $("#talkGo").disabled = true;
+  try{
+    const r = await fetch("/api/talk", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ a: a.id, b: b.id, topic: $("#talkTopic").value,
+        refusal_rate: (+$("#talkRefusal").value || 0) / 100, provider: provider(), model: model() }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    TALK_JOB = d.job; TALK_SEEN = 0; pollTalk();
+  }catch(e){
+    talkLine("⚠ " + e.message, "tnote refusal"); $("#talkGo").disabled = false;
+  }
+}
+
+async function pollTalk(){
+  try{
+    const j = await fetch("/api/talk/status?id=" + TALK_JOB).then(r => r.json());
+    if (j.running){ renderTalkLive(j); setTimeout(pollTalk, 300); return; }
+    TALK_JOB = null; $("#talkGo").disabled = false;
+    if (j.error){ talkLine("⚠ " + j.error, "tnote refusal"); return; }
+    renderTalk(j);
+  }catch(e){
+    TALK_JOB = null; $("#talkGo").disabled = false; talkLine("⚠ " + e.message, "tnote refusal");
+  }
+}
+
+function talkBubble(box, t, first){
+  const m = el("div", "tmsg " + (t.speaker === first ? "left" : "right"));
+  m.append(el("span", "who", t.name), document.createTextNode(t.text));
+  box.append(m);
+  return m;
+}
+
+function renderTalkLive(j){
+  const box = $("#msgs");
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.innerHTML = "";
+  const a = S.agents.find(x => x.id === j.a), b = S.agents.find(x => x.id === j.b);
+  const prob = j.refusal_probability != null ? ` · risque de refus ${Math.round(j.refusal_probability * 100)} %` : "";
+  talkLine(`${a ? a.name : j.a} & ${b ? b.name : j.b}${j.topic ? " · sujet : " + j.topic : ""}${prob}`, "tnote");
+  const first = j.a;  // l'initiateur à gauche
+  for (const t of j.transcript) talkBubble(box, t, first);
+  const part = j.partial || {};
+  if (part.speaker != null){
+    const m = talkBubble(box, { speaker: part.speaker, name: part.name, text: part.text }, first);
+    m.classList.add("typing");
+  } else if (j.topic) {
+    box.append(el("div", "tnote", `${j.transcript.length}/${j.max_turns} · réplique suivante…`));
+  }
+  // une bulle dans l'Atlas à chaque nouvelle réplique
+  for (const t of j.transcript.slice(TALK_SEEN)){
+    addBubble(t.speaker, " ".join(t.text.split()), "talk", 0);
+    const m = MOTION.get(t.speaker); if (m) m.hopVz = Math.max(m.hopVz || 0, 0.22);
+  }
+  TALK_SEEN = j.transcript.length;
+  if (!ATLAS_RAF) drawAtlasFrame(ATLAS_T);
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+function renderTalk(j){
+  const ev = j.event, sum = j.summary || {};
+  const box = $("#msgs"); box.innerHTML = "";
+  const names = (ev.participants || []).map(p => p.name).join(" & ");
+  const prob = j.refusal_probability != null ? ` · risque de refus ${Math.round(j.refusal_probability * 100)} %` : "";
+  if (ev.type === "refusal"){
+    talkLine(`${names}${prob}`, "tnote");
+    talkLine(`${ev.refuser.name} refuse de discuter avec ${ev.invited_by.name} : ${ev.reason}.`, "tnote refusal");
+  } else {
+    talkLine(`${names} · sujet : ${(ev.topic || {}).text || "?"}${prob}`, "tnote");
+    for (const t of ev.transcript) talkBubble(box, t, j.a);
+    const da = ev.affinity_delta || 0;
+    const end = ev.end_reason ? `fin : ${ev.end_reason} · ${ev.transcript.length} réplique(s) · ` : "";
+    talkLine(`${end}affinité ${fmt(ev.affinity_before)} → ${fmt(ev.affinity_after)} (${da >= 0 ? "+" : ""}${fmt(da)})`,
+             "tnote" + (ev.end_reason && ev.end_reason.startsWith("consensus") ? " end" : ""));
+  }
+  box.scrollTop = box.scrollHeight;
+  // l'affinité de la paire est mise à jour côté serveur : on la reflète ici
+  if (S.meta && ev.affinity_after != null){
+    S.meta.affinity = S.meta.affinity || {};
+    S.meta.affinity[affinityKey(j.a, j.b)] = ev.affinity_after;
+    if (S.sel) renderAffinity(S.sel);
+  }
+  for (const id of [j.a, j.b]){ const m = MOTION.get(id); if (m) m.hopVz = Math.max(m.hopVz || 0, 0.34); }
+  if (ev.type === "refusal") bubblesFor(sum);
+  else for (const t of ev.transcript.slice(TALK_SEEN)) addBubble(t.speaker, " ".join(t.text.split()), "talk", 0);
+  if (!ATLAS_RAF) drawAtlasFrame(ATLAS_T);
+}
+
+// molette verticale -> défilement horizontal des attributs
+$("#cattrs").addEventListener("wheel", e => {
+  const box = e.currentTarget;
+  if (box.scrollWidth <= box.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  box.scrollLeft += e.deltaY; e.preventDefault();
+}, { passive: false });
+
+$("#talkGo").onclick = startTalk;
+$("#talkWith").onkeydown = e => { if (e.key === "Enter") startTalk(); };
+$("#talkRandom").onclick = () => {
+  const pool = S.agents.filter(a => a.id !== S.sel);
+  const b = pool[Math.floor(Math.random() * pool.length)];
+  if (b) $("#talkWith").value = `#${b.id} ${b.name}`;
+};
+
 const SAVED_PROVIDER = localStorage.getItem("provider");
 $("#provider").value = SAVED_PROVIDER || "mock";
 fillModels(localStorage.getItem("model"));
@@ -2473,7 +2919,10 @@ loadRuns();
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--agents", type=Path, default=Path("agents/agents.jsonl"))
+    p.add_argument("--dataset", choices=sorted(DATASETS), default=None,
+                   help="jeu d'agents : base (marges), ocean (Big Five), mix (les deux)")
+    p.add_argument("--agents", type=Path, default=None,
+                   help="chemin explicite d'un agents.jsonl (prioritaire sur --dataset)")
     p.add_argument("--surveys", type=Path, default=Path("surveys"),
                    help="dossier des questionnaires JSON (défaut : surveys)")
     p.add_argument("--host", default="127.0.0.1")
@@ -2482,10 +2931,13 @@ def main() -> int:
                    help="state.json d'un run social (défaut : le plus récent)")
     p.add_argument("--open", action="store_true", help="ouvre le navigateur")
     args = p.parse_args()
+    if args.agents is None:
+        args.agents = DATASETS[args.dataset or "base"]
     if not args.agents.exists():
-        print(f"Fichier absent : {args.agents}\n"
-              "Lance d'abord : uv run python tools/build_agents.py constraint_cells.csv population.csv",
-              file=sys.stderr)
+        hint = ("uv run python tools/build_ocean.py --download"
+                if args.dataset in ("ocean", "mix")
+                else "uv run python tools/build_agents.py constraint_cells.csv population.csv")
+        print(f"Fichier absent : {args.agents}\nLance d'abord : {hint}", file=sys.stderr)
         return 1
     httpd = None
     chosen = args.port

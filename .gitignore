@@ -7,3 +7,6 @@ surveys/*.report.json
 out/*.jsonl
 out/*.report.json
 social/runs/
+data/
+social/runs-*/
+social/talks*/

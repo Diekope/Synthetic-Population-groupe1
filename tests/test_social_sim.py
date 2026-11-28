@@ -862,3 +862,36 @@ class SimulationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConsensusTest(unittest.TestCase):
+    def _t(self, texts):
+        return [{"speaker": i % 2, "text": x} for i, x in enumerate(texts)]
+
+    def test_stance(self):
+        self.assertEqual(social_sim.stance("Tu as tout à fait raison."), "positif")
+        self.assertEqual(social_sim.stance("Je ne suis pas d'accord."), "négatif")
+        self.assertIsNone(social_sim.stance("C'est vrai, mais je doute."))
+        self.assertEqual(social_sim.stance("Merci, c'est gentil."), "positif")
+        self.assertIsNone(social_sim.stance("Les podcasts, j'en écoute le soir."))
+
+    def test_consensus_needs_both_speakers_and_min_turns(self):
+        filler = ["a", "b", "c", "d"]
+        self.assertEqual(social_sim.consensus(
+            self._t(filler + ["Tu as raison.", "Exactement."]), 2), "positif")
+        self.assertEqual(social_sim.consensus(
+            self._t(filler + ["Pas d'accord.", "Chacun son avis."]), 2), "négatif")
+        self.assertIsNone(social_sim.consensus(self._t(["Tu as raison.", "Exactement."]), 2))
+        self.assertIsNone(social_sim.consensus(
+            self._t(filler + ["Tu as raison.", "Pas d'accord."]), 2))
+
+    def test_opening_prompt_bans_weak_openers(self):
+        agents = [{"id": 1, "prenom": "A", "nom": "X", "persona": ""},
+                  {"id": 2, "prenom": "B", "nom": "Y", "persona": ""}]
+        with tempfile.TemporaryDirectory() as tmp:
+            sim = social_sim.Simulation(agents, [{"id": "t", "text": "le vélo",
+                                                  "category": "c", "tone": "", "sensitive": False}],
+                                        Path(tmp), verbose=False)
+            prompt = sim._opening_prompt(agents[0], sim.topics[0], agents)
+        self.assertIn("percutante", prompt)
+        self.assertIn("J'ai apprécié", prompt)

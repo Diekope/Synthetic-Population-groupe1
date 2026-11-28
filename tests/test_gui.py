@@ -475,6 +475,78 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(sum(q["counts"].values()), 4)
         self.assertIn("A1", q["crosstab"])
 
+    def test_custom_survey_open_and_choice(self):
+        for question, expect_choices in (
+                ({"text": "Pour ou contre ?", "choices": ["pour", "contre"]}, True),
+                ({"text": "Que faites-vous le dimanche ?", "choices": []}, False)):
+            code, d = self._post("/api/survey", {"survey": "__custom__", "question": question,
+                                                 "provider": "mock", "limit": 4})
+            self.assertEqual(code, 200, d)
+            for _ in range(100):
+                s = self._get("/api/survey/status?id=" + d["job"])
+                if not s["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(s["error"])
+            q = s["report"]["questions"][0]
+            self.assertEqual(bool(q["choices"]), expect_choices)
+            if expect_choices:
+                self.assertEqual(sum(q["counts"].values()), 4)
+            else:
+                self.assertTrue(q["samples"])
+        code, d = self._post("/api/survey", {"survey": "__custom__", "question": {"text": " "}})
+        self.assertEqual(code, 400)
+        code, d = self._post("/api/survey", {"survey": "__custom__",
+                                             "question": {"text": "x", "choices": ["seul"]}})
+        self.assertEqual(code, 400)
+
+    def test_talk_between_two_agents(self):
+        state = self.httpd.state
+        old = state.runs_dir
+        state.runs_dir = Path(self.tmp.name) / "social" / "runs"
+        try:
+            seen = set()
+            for rate in (0.0, 1.0):
+                code, d = self._post("/api/talk", {"a": 1, "b": 2, "provider": "mock",
+                                                   "refusal_rate": rate, "turns": 3})
+                self.assertEqual(code, 200, d)
+                for _ in range(100):
+                    j = self._get("/api/talk/status?id=" + d["job"])
+                    if not j["running"]:
+                        break
+                    time.sleep(0.05)
+                self.assertIsNone(j["error"])
+                seen.add(j["event"]["type"])
+                if rate == 1.0:
+                    self.assertEqual(j["event"]["type"], "refusal")
+                    self.assertEqual(j["summary"]["refuser_id"], 2)
+                else:
+                    self.assertEqual(j["event"]["type"], "conversation")
+                    self.assertEqual(set(j["summary"]["lines"]), {"1", "2"})
+            self.assertEqual(seen, {"conversation", "refusal"})
+            self.assertTrue((Path(self.tmp.name) / "social" / "talks").exists())
+        finally:
+            state.runs_dir = old
+        self.assertEqual(self._post("/api/talk", {"a": 1, "b": 1})[0], 400)
+        self.assertEqual(self._post("/api/talk", {"a": 1, "b": 99999})[0], 400)
+
+    def test_index_has_talk_and_bubbles(self):
+        html = self._get("/", raw=True).decode()
+        for needle in ('id="talkbar"', 'id="talkGo"', "function drawBubbles",
+                       "function bubblesFor", 'id="svCustom"', 'id="ctile"'):
+            self.assertIn(needle, html)
+
+    def test_datasets_load(self):
+        for name in ("ocean", "mix"):
+            path = ROOT / gui.DATASETS[name]
+            if not path.exists():
+                self.skipTest(f"{path} absent")
+            state = gui.State(path)
+            self.assertEqual(state.dataset, name)
+            self.assertIn("OCEAN_E", state.attrs)
+            self.assertEqual(state.runs_dir.name, f"runs-agents_{name}")
+            self.assertEqual(state.meta()["stats"]["n"], 500)
+
     def test_survey_unknown(self):
         status, data = self._post("/api/survey", {"survey": "../etc/passwd"})
         self.assertEqual(status, 400)

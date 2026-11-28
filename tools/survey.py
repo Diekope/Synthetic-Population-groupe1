@@ -33,7 +33,7 @@ Concurrence bornée (1–4 conseillé pour Ollama).
 Exemples :
   uv run python tools/survey.py surveys/demo.fr.json --provider mock --limit 8
   uv run python tools/survey.py surveys/demo.fr.json --one-per-cluster \
-      --provider ollama --model llama3.2:1b --concurrency 2
+      --provider ollama --model phi3:mini --concurrency 2
   uv run python tools/survey.py surveys/demo.fr.json --where A1=v2 --crosstab A1,A9
 """
 from __future__ import annotations
@@ -57,6 +57,12 @@ import chat_agent  # noqa: E402
 
 def load_survey(path: Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
+    return parse_survey(data, path.stem, source=str(path))
+
+
+def parse_survey(data: dict, name: str = "sondage", source: str | None = None) -> dict:
+    """Valide un questionnaire (fichier ou question saisie dans la GUI)."""
+    path = source or name
     raw = data.get("questions") or []
     if not raw:
         raise SystemExit(f"Aucune question dans {path}")
@@ -75,7 +81,7 @@ def load_survey(path: Path) -> dict:
         if choices is not None and (not isinstance(choices, list) or not choices):
             raise SystemExit(f"Choix invalides pour la question {qid}")
         questions.append({"id": qid, "text": q["text"], "choices": choices})
-    return {"title": data.get("title") or path.stem, "questions": questions}
+    return {"title": data.get("title") or name, "questions": questions}
 
 
 # ---------------------------------------------------------------------- choix
@@ -399,7 +405,7 @@ def chat_agent_default_model(provider: str) -> str:
     env = os.environ.get("OPENAI_MODEL") or os.environ.get("OLLAMA_MODEL")
     if env:
         return env
-    return {"openai": "gpt-4o-mini", "ollama": "llama3.2:1b", "mock": "mock"}[provider]
+    return {"openai": "gpt-4o-mini", "ollama": "phi3:mini", "mock": "mock"}[provider]
 
 
 if __name__ == "__main__":

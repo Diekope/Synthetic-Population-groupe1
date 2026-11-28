@@ -1,0 +1,38 @@
+{
+  "tool": "build_ocean",
+  "source": "https://openpsychometrics.org/_rawdata/BIG5.zip",
+  "seed": 0,
+  "respondents": 15643,
+  "tertiles": {
+    "O": [
+      3.7,
+      4.2
+    ],
+    "C": [
+      3.1,
+      3.7
+    ],
+    "E": [
+      2.6,
+      3.5
+    ],
+    "A": [
+      3.7,
+      4.3
+    ],
+    "N": [
+      2.7,
+      3.5
+    ]
+  },
+  "data_sha256": "05c05fbcd9f946a121a71e710db9f580d1a1b0b289521a93c4fe840c61487e0d",
+  "dataset": "mix",
+  "base": "agents/agents.jsonl",
+  "matching": {
+    "sexe+âge": 500
+  },
+  "n_agents": 500,
+  "distinct_profiles": 490,
+  "exact_copies": 10,
+  "max_copies": 2
+}

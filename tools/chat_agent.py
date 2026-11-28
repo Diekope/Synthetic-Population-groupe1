@@ -15,7 +15,7 @@ Exemples :
   uv run python tools/chat_agent.py --agent 42                  # REPL (flux en direct)
   uv run python tools/chat_agent.py --agent 42 --seed 0 --temperature 0.7 --max-tokens 200
   OPENAI_API_KEY=... uv run python tools/chat_agent.py --agent 42 --provider openai
-  uv run python tools/chat_agent.py --agent 42 --provider ollama --model llama3.2:1b
+  uv run python tools/chat_agent.py --agent 42 --provider ollama --model phi3:mini
 """
 from __future__ import annotations
 
@@ -335,7 +335,7 @@ def main() -> int:
     p.add_argument("--message", "-m", default=None, help="message unique (non interactif)")
     p.add_argument("--provider", choices=["mock", "openai", "ollama"], default="mock")
     p.add_argument("--model", default=None,
-                   help="défaut : OPENAI_MODEL / OLLAMA_MODEL / gpt-4o-mini / llama3.1")
+                   help="défaut : OPENAI_MODEL / OLLAMA_MODEL / gpt-4o-mini / phi3:mini")
     p.add_argument("--max-turns", type=int, default=12,
                    help="messages échangés conservés (0 = illimité)")
     p.add_argument("--max-tokens", type=int, default=None,
@@ -358,7 +358,7 @@ def main() -> int:
     agent = select_agent(agents, args.agent, args.seed)
     model = args.model or os.environ.get("OPENAI_MODEL") or os.environ.get("OLLAMA_MODEL")
     if not model:
-        model = {"openai": "gpt-4o-mini", "ollama": "llama3.2:1b"}.get(args.provider, "mock")
+        model = {"openai": "gpt-4o-mini", "ollama": "phi3:mini"}.get(args.provider, "mock")
 
     if args.message:
         history = [{"role": "user", "content": args.message}]

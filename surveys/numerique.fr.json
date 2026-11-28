@@ -1,0 +1,11 @@
+{
+  "title": "Numérique et intelligence artificielle",
+  "questions": [
+    {"id": "temps_ecran", "text": "Combien de temps passez-vous sur les écrans par jour, hors travail ?", "choices": ["moins d'une heure", "une à trois heures", "plus de trois heures"]},
+    {"id": "reseaux", "text": "Quel réseau social utilisez-vous le plus ?", "choices": ["Facebook", "Instagram", "TikTok", "X (Twitter)", "LinkedIn", "aucun"]},
+    {"id": "ia_usage", "text": "Avez-vous déjà utilisé un assistant d'intelligence artificielle (comme un chatbot) ?", "choices": ["souvent", "parfois", "jamais"]},
+    {"id": "ia_opinion", "text": "L'intelligence artificielle est-elle plutôt une chance ou une menace pour l'emploi ?", "choices": ["une chance", "une menace", "les deux", "ne sait pas"]},
+    {"id": "demarches", "text": "Faire vos démarches administratives en ligne, c'est plutôt :", "choices": ["facile", "difficile", "je n'y arrive pas seul(e)"]},
+    {"id": "numerique_crainte", "text": "Qu'est-ce qui vous inquiète le plus dans le numérique ?"}
+  ]
+}

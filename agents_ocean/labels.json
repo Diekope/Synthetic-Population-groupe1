@@ -1,0 +1,10 @@
+{
+  "_comment": "Libellés de la GUI. Les traits OCEAN viennent de tools/build_ocean.py.",
+  "OCEAN_O": "ouverture à l'expérience",
+  "OCEAN_C": "conscienciosité",
+  "OCEAN_E": "extraversion",
+  "OCEAN_A": "agréabilité",
+  "OCEAN_N": "névrosisme (instabilité émotionnelle)",
+  "sexe": "sexe",
+  "classe_age": "classe d'âge"
+}

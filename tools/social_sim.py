@@ -96,6 +96,48 @@ def load_topics(path: Path) -> list[dict]:
     return topics
 
 
+# Détection d'un consensus en fin d'échange (conversations manuelles).
+_NEG_MARKERS = (
+    "pas d'accord", "jamais d'accord", "pas du même avis", "chacun son avis",
+    "chacun ses idées", "restons-en là", "on n'arrivera pas", "on ne sera pas d'accord",
+    "désaccord", "on ne tombera pas d'accord", "pas convaincu", "pas convaincue",
+)
+_POS_MARKERS = (
+    "d'accord", "tout à fait", "exactement", "tu as raison", "vous avez raison",
+    "tu as bien raison", "absolument", "on est sur la même longueur", "je te rejoins",
+    "je vous rejoins", "même avis", "entièrement", "bien vu", "je partage ton avis",
+    "je partage votre avis", "on pense pareil", "tu m'as convaincu",
+)
+# Signaux faibles : comptent seulement sans « mais » qui les nuance.
+_WEAK_POS_MARKERS = (
+    "c'est vrai", "merci", "c'est gentil", "je suis content", "je suis heureux",
+    "je suis heureuse", "ravi de", "ravie de", "je comprends ton point",
+)
+
+
+def stance(text: str) -> str | None:
+    """« positif », « négatif » ou None selon les marqueurs d'accord du texte."""
+    low = " ".join(text.lower().replace("’", "'").split())
+    if any(m in low for m in _NEG_MARKERS):
+        return "négatif"
+    if any(m in low for m in _POS_MARKERS):
+        return "positif"
+    if any(m in low for m in _WEAK_POS_MARKERS) and " mais " not in f" {low} ":
+        return "positif"
+    return None
+
+
+def consensus(transcript: list[dict], n_people: int, min_turns: int = 6) -> str | None:
+    """Consensus quand les dernières répliques de chacun vont dans le même sens."""
+    if len(transcript) < max(min_turns, n_people):
+        return None
+    last = transcript[-n_people:]
+    if len({t["speaker"] for t in last}) < n_people:
+        return None
+    stances = {stance(t["text"]) for t in last}
+    return stances.pop() if len(stances) == 1 and None not in stances else None
+
+
 def load_agents(path: Path) -> list[dict]:
     return chat_agent.load_agents(path)
 
@@ -739,8 +781,11 @@ class Simulation:
             " sur le sujet « " + topic["text"] + " ». "
             "Réponds directement à la dernière réplique de ton interlocuteur, "
             "en 1 à 3 phrases, à la première personne. Ne répète pas ce qu'il "
-            "vient de dire : fais avancer la discussion. Ne dis jamais que tu "
-            "es une IA, un modèle de langage ou un agent synthétique."
+            "vient de dire : fais avancer la discussion avec un argument, un "
+            "exemple concret ou une question. Pas de formule creuse (« C'est "
+            "vrai », « Je comprends », « Intéressant »). Si vous êtes clairement "
+            "tombés d'accord, ou en désaccord définitif, dis-le franchement. Ne "
+            "dis jamais que tu es une IA, un modèle de langage ou un agent synthétique."
         ) + memory_note
         session_agent = dict(agent)
         session_agent["persona"] = persona
@@ -753,9 +798,14 @@ class Simulation:
                            if a["id"] != speaker["id"])
         return (
             f"Tu ouvres une conversation spontanée avec {others} sur le sujet : "
-            f"{topic['text']}. Présente ton point de vue en 1 à 3 phrases, à la "
-            "première personne, dans un français naturel. Ne dis pas que tu es "
-            "une IA." + memory_note
+            f"{topic['text']}. Attaque de façon percutante, en 1 à 3 phrases : une "
+            "prise de position tranchée, une question directe qui interpelle, ou "
+            "un fait concret tiré de ta vie. Ne commence surtout pas par une "
+            "formule de politesse ou un ressenti (« Bonjour », « Salut », « J'ai "
+            "apprécié », « Je suis étonné », « Je trouve intéressant », « Tu sais "
+            "quoi »). Entre directement dans le vif du sujet, à la première "
+            "personne, dans un français naturel. Ne dis pas que tu es une IA."
+            + memory_note
         )
 
     def _resolve_agent(self, ref: dict | int | str | None) -> dict:
@@ -969,8 +1019,13 @@ class Simulation:
 
     def run_conversation(self, initiator=None, partner=None, topic=None,
                          turns: int | None = None, mode: str = "random",
-                         participants=None, group: dict | None = None) -> dict:
+                         participants=None, group: dict | None = None,
+                         live: dict | None = None) -> dict:
         """Lance une conversation et renvoie son événement.
+
+        ``live`` (facultatif) : ``on_token(speaker_id, piece)``,
+        ``on_turn(turn)``, ``on_start(job)`` et ``stop_on_consensus`` pour suivre
+        la conversation en direct et l'arrêter dès un consensus.
 
         ``initiator`` et ``partner`` acceptent un agent (dict), un id, une clé
         d'identité, un nom « Prénom Nom », ou None pour un tirage aléatoire.
@@ -1020,6 +1075,9 @@ class Simulation:
             mode=mode, participants=participants, group=group)
         if job.get("refused"):
             return job["event"]
+        job.update({k: v for k, v in (live or {}).items() if k != "on_start"})
+        if live and live.get("on_start"):
+            live["on_start"](job)
         return self._finish_conversation(job, self._generate_conversation(job))
 
     def _prepare_conversation(self, *, initiator=None, partner=None,
@@ -1169,8 +1227,11 @@ class Simulation:
         turns = job["turns"]
         quiet = job.get("quiet", False)
         verbose = self.verbose and not quiet
+        on_token = job.get("on_token")      # flux en direct (GUI)
+        on_turn = job.get("on_turn")
         transcript: list[dict] = []
         errors: list[dict] = []
+        end_reason = None
         for turn in range(turns):
             speaker = order[turn % len(order)]
             session = sessions[speaker["id"]]
@@ -1189,13 +1250,19 @@ class Simulation:
                     do_stream = self.stream and verbose
                     if do_stream:
                         print(f"  {speaker['prenom']}> ", end="", flush=True)
+
+                    def _token(piece, _sp=speaker, _print=do_stream):
+                        if _print:
+                            print(piece, end="", flush=True)
+                        if on_token:
+                            on_token(_sp["id"], piece)
+
                     text = chat_agent.respond(
                         session["agent"], sent, self.provider, model,
                         temperature=self.temperature, max_tokens=self.max_tokens,
                         seed=self.seed + job["number"] * 1000 + turn,
-                        stream=do_stream,
-                        on_token=(lambda piece: print(piece, end="", flush=True))
-                        if do_stream else None)
+                        stream=do_stream or bool(on_token),
+                        on_token=_token if (do_stream or on_token) else None)
                     if do_stream:
                         print()
                     elif verbose:
@@ -1226,7 +1293,16 @@ class Simulation:
                         "role": "user",
                         "content": f"{speaker['prenom']} : {text}",
                     })
-        return {"transcript": transcript, "errors": errors}
+            if on_turn:
+                on_turn(transcript[-1])
+            if job.get("stop_on_consensus"):
+                found = consensus(transcript, len(order))
+                if found:
+                    end_reason = f"consensus {found}"
+                    break
+        if end_reason is None and not errors:
+            end_reason = f"limite de {turns} échanges"
+        return {"transcript": transcript, "errors": errors, "end_reason": end_reason}
 
     def _finish_conversation(self, job: dict, generation: dict) -> dict:
         """Applique les effets d'une conversation et journalise son événement."""
@@ -1311,7 +1387,10 @@ class Simulation:
                                for aid, v in sorted(opinions_after.items())},
             "turns_requested": turns,
             "transcript": transcript,
-            "completed": len(transcript) == turns and not errors,
+            "completed": (len(transcript) == turns
+                          or str(generation.get("end_reason") or "").startswith("consensus"))
+                         and not errors,
+            "end_reason": generation.get("end_reason"),
             "errors": errors,
         }
         self._write_transcript(cid, event)
@@ -1399,7 +1478,7 @@ def _default_model(provider: str, requested: str | None) -> str:
     model = os.environ.get("OPENAI_MODEL") or os.environ.get("OLLAMA_MODEL")
     if model:
         return model
-    return {"openai": "gpt-4o-mini", "ollama": "llama3.2:1b"}.get(provider, "mock")
+    return {"openai": "gpt-4o-mini", "ollama": "phi3:mini"}.get(provider, "mock")
 
 
 def _sample_agents(agents: list[dict], limit: int | None, seed: int) -> list[dict]:
